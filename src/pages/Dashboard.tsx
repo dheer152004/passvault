@@ -4,6 +4,7 @@ import { LogOut, User, Tag, Loader2, Menu } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
+import { useEncryption } from "@/hooks/useEncryption";
 import { useVaultData } from "@/hooks/useVaultData";
 import { useAutoLogout } from "@/hooks/useAutoLogout";
 import { VaultsContextProvider } from "@/hooks/useVaultsContext";
@@ -162,6 +163,7 @@ const transformSoftwareLicense = (l: any): SoftwareLicense => ({
 
 export default function Dashboard() {
   const { user, isAuthenticated, logout } = useAuth();
+  const { isUnlocked } = useEncryption();
   const navigate = useNavigate();
   const vaultData = useVaultData();
   const isMobile = useIsMobile();
@@ -249,10 +251,10 @@ export default function Dashboard() {
 
   // Redirect if not authenticated
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || (user?.isLocal && !isUnlocked)) {
       navigate("/login");
     }
-  }, [isAuthenticated, navigate]);
+  }, [isAuthenticated, user?.isLocal, isUnlocked, navigate]);
 
   // Load custom categories from localStorage
   useEffect(() => {
@@ -749,7 +751,7 @@ export default function Dashboard() {
     sharing: 0, // Managed by useSharing hook in ShareSection
   };
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated || (user?.isLocal && !isUnlocked)) {
     return null;
   }
 
@@ -1113,7 +1115,7 @@ export default function Dashboard() {
                   /> */}
 
                   {/* Browser Import Banner */}
-                  <BrowserImportBanner />
+                  <BrowserImportBanner addPassword={vaultData.addPassword} />
 
                   {/* Active Section */}
                   {renderSection()}
@@ -1152,7 +1154,7 @@ export default function Dashboard() {
                 </div>
 
                 {/* Browser Import Banner */}
-                <BrowserImportBanner />
+                <BrowserImportBanner addPassword={vaultData.addPassword} />
 
                 {/* Active Section */}
                 {renderSection()}

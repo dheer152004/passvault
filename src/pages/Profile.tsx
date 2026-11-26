@@ -33,7 +33,7 @@ import { encrypt, decrypt } from "@/lib/crypto";
 import { cn } from "@/lib/utils";
 
 export default function Profile() {
-  const { user, isAuthenticated, updateProfile, updateUsername, logout } = useAuth();
+  const { user, isAuthenticated, updateProfile, logout } = useAuth();
   const { faviconEnabled, setFaviconEnabled } = useFaviconSettings();
   const { colorTheme, setColorTheme } = useColorTheme();
   const { encryptionKey, initializeEncryption, isUnlocked } = useEncryption();
@@ -255,23 +255,15 @@ export default function Profile() {
     setIsSaving(true);
     try {
       // Update profile (name and email)
-      const result = await updateProfile(formData.name, formData.email);
+      const result = await updateProfile({
+        displayName: formData.name,
+        username: formData.username || undefined,
+      });
       
       if (!result.success) {
         toast.error(result.error || "Failed to update profile");
         setIsSaving(false);
         return;
-      }
-
-      // Update username if it has changed
-      if (formData.username && formData.username !== user?.username) {
-        const usernameResult = await updateUsername(formData.username);
-        
-        if (!usernameResult.success) {
-          toast.error(usernameResult.error || "Failed to update username");
-          setIsSaving(false);
-          return;
-        }
       }
 
       toast.success("Profile updated successfully");

@@ -9,7 +9,6 @@ export default defineConfig(({ mode }) => ({
     host: true, // allow external access
     port: parseInt(process.env.PORT || "3000", 10),
     allowedHosts: [
-    "passvault-wii6.onrender.com",
     ...(process.env.VITE_HOST ? [process.env.VITE_HOST] : []),
     ],
   },

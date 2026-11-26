@@ -34,41 +34,84 @@ export default function Signup() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
+    console.group("🔐 [SIGNUP UI DEBUG] Form submission started");
+    console.log("📋 Form data:", { name, email, username, password: "[REDACTED]", agreedToTerms });
+    
+    // Validation
     if (!name || !email || !password) {
+      console.warn("⚠️ Validation failed: Missing required fields");
+      console.groupEnd();
       toast.error("Please fill in all fields");
       return;
     }
 
     if (password.length < 8) {
+      console.warn("⚠️ Validation failed: Password too short");
+      console.groupEnd();
       toast.error("Master password must be at least 8 characters for security");
       return;
     }
 
     if (!agreedToTerms) {
+      console.warn("⚠️ Validation failed: Terms not agreed");
+      console.groupEnd();
       toast.error("Please agree to the Terms of Service");
       return;
     }
 
+    console.log("✅ All validations passed");
     setIsLoading(true);
 
     try {
-      // Initialize encryption - generates salt and derives encryption key
-      // This is done BEFORE signup so the salt is stored locally
-      const { salt } = await initializeEncryption(password);
+      // Step 1: Initialize encryption
+      console.log("🔄 [Step 1/2] Initializing encryption...");
+      const encryptionStartTime = performance.now();
+      const { salt, passwordHash } = await initializeEncryption(password);
+      const encryptionEndTime = performance.now();
       
-      console.log("Encryption initialized with salt:", salt.substring(0, 8) + "...");
+      console.log("✅ Encryption initialized", {
+        timeTaken: `${(encryptionEndTime - encryptionStartTime).toFixed(2)}ms`,
+      });
 
-      // Now create the account with optional username
-      const result = await signup(name, email, password, username || undefined);
+      // Step 2: Create account
+      console.log("🔄 [Step 2/2] Creating account with signup...");
+      console.log("📨 Calling signup with:", {
+        name,
+        email,
+        username: username || "[OPTIONAL - not provided]",
+        password: "[REDACTED]",
+      });
+      
+      const signupStartTime = performance.now();
+      const result = await signup(name, email, password, username || undefined, salt, passwordHash);
+      const signupEndTime = performance.now();
+      
+      console.log("Signup response:", {
+        success: result.success,
+        error: result.error || "[no error]",
+        timeTaken: `${(signupEndTime - signupStartTime).toFixed(2)}ms`,
+      });
 
       if (result.success) {
-        toast.success("Account created with zero-knowledge encryption!");
+        console.log("🎉 Signup successful! Navigating to dashboard...");
+        console.groupEnd();
+        toast.success(result.offline
+          ? "Account saved locally on this browser. It will not sync to the database."
+          : "Account created with zero-knowledge encryption!");
         navigate("/dashboard");
       } else {
+        console.error("❌ Signup failed:", result.error);
+        console.groupEnd();
         toast.error(result.error || "Signup failed");
       }
     } catch (error) {
-      console.error("Signup error:", error);
+      console.error("❌ [SIGNUP EXCEPTION] Error during signup:", error);
+      console.error("Error type:", error instanceof Error ? error.name : typeof error);
+      console.error("Error message:", error instanceof Error ? error.message : String(error));
+      if (error instanceof Error && error.stack) {
+        console.error("Stack trace:", error.stack);
+      }
+      console.groupEnd();
       toast.error("An error occurred during signup");
     }
 

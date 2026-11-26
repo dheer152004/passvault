@@ -22,23 +22,69 @@ export function EncryptionProvider({ children }: { children: ReactNode }) {
     password: string,
     existingSalt?: string
   ): Promise<{ salt: string; passwordHash: string }> => {
-    // Use existing salt or generate new one
-    const encSalt = existingSalt || await generateSalt();
-    
-    // Derive encryption key from password
-    const key = await deriveKey(password, encSalt);
-    
-    // Generate password hash for auth verification
-    const passwordHash = await hashPassword(password, encSalt);
-    
-    // Store in state (memory only, never persisted)
-    setEncryptionKey(key);
-    setSalt(encSalt);
-    
-    // Store salt in localStorage (salt is not secret, just needs to be consistent)
-    localStorage.setItem(SALT_STORAGE_KEY, encSalt);
-    
-    return { salt: encSalt, passwordHash };
+    try {
+      console.group("🔐 [ENCRYPTION DEBUG] Initializing encryption");
+      console.log("🔍 Parameters:", {
+        password: password ? "[PROVIDED]" : "[MISSING]",
+        passwordLength: password?.length || 0,
+        existingSalt: existingSalt ? "[PROVIDED]" : "[NOT PROVIDED - will generate new]",
+      });
+
+      // Use existing salt or generate new one
+      console.log("🔄 Step 1: Salt handling...");
+      let encSalt: string;
+      if (existingSalt) {
+        console.log("♻️ Using existing salt");
+        encSalt = existingSalt;
+      } else {
+        console.log("📝 Generating new salt...");
+        encSalt = await generateSalt();
+        console.log("✅ Salt generated:", encSalt.substring(0, 8) + "...");
+      }
+      
+      // Derive encryption key from password
+      console.log("🔄 Step 2: Deriving encryption key from password...");
+      const keyStartTime = performance.now();
+      const key = await deriveKey(password, encSalt);
+      const keyEndTime = performance.now();
+      console.log("✅ Encryption key derived", {
+        timeTaken: `${(keyEndTime - keyStartTime).toFixed(2)}ms`,
+      });
+      
+      // Generate password hash for auth verification
+      console.log("🔄 Step 3: Generating password hash...");
+      const hashStartTime = performance.now();
+      const passwordHash = await hashPassword(password, encSalt);
+      const hashEndTime = performance.now();
+      console.log("✅ Password hash generated", {
+        hash: passwordHash.substring(0, 8) + "...",
+        timeTaken: `${(hashEndTime - hashStartTime).toFixed(2)}ms`,
+      });
+      
+      // Store in state (memory only, never persisted)
+      console.log("🔄 Step 4: Storing in React state and localStorage...");
+      setEncryptionKey(key);
+      setSalt(encSalt);
+      
+      // Store salt in localStorage (salt is not secret, just needs to be consistent)
+      console.log("💾 Saving salt to localStorage...");
+      localStorage.setItem(SALT_STORAGE_KEY, encSalt);
+      console.log("✅ Salt saved to localStorage");
+      
+      console.log("🎉 Encryption initialization completed successfully!");
+      console.groupEnd();
+      
+      return { salt: encSalt, passwordHash };
+    } catch (error) {
+      console.error("❌ [ENCRYPTION ERROR] Failed to initialize encryption:", error);
+      console.error("Error type:", error instanceof Error ? error.name : typeof error);
+      console.error("Error message:", error instanceof Error ? error.message : String(error));
+      if (error instanceof Error && error.stack) {
+        console.error("Stack trace:", error.stack);
+      }
+      console.groupEnd();
+      throw error;
+    }
   }, []);
 
   // Lock vault (clear encryption key from memory)
@@ -73,5 +119,10 @@ export function useEncryption() {
 // Get stored salt from localStorage
 export function getStoredSalt(): string | null {
   return localStorage.getItem(SALT_STORAGE_KEY);
+}
+
+// Persist salt for later unlocks
+export function setStoredSalt(salt: string) {
+  localStorage.setItem(SALT_STORAGE_KEY, salt);
 }
 

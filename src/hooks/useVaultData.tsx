@@ -4,6 +4,7 @@ import { useAuth } from "./useAuth";
 import { useEncryption } from "./useEncryption";
 import { encryptObject, decryptArray, decryptObject } from "@/lib/crypto";
 import { SENSITIVE_FIELDS } from "@/lib/sensitiveFields";
+import { checkDatabaseConnection } from "@/lib/database";
 import { toast } from "sonner";
 
 // Types matching database schema
@@ -179,6 +180,28 @@ export interface DbVault {
   updated_at: string;
 }
 
+type LocalRecord = {
+  id: string;
+  user_id: string;
+  created_at: string;
+  updated_at: string;
+};
+
+function readLocalRows<T>(userId: string, table: string): T[] {
+  const stored = localStorage.getItem(`digilock_local_vault_${userId}_${table}`);
+  if (!stored) return [];
+
+  const parsed: unknown = JSON.parse(stored);
+  if (!Array.isArray(parsed)) {
+    throw new Error(`Local ${table} data is invalid`);
+  }
+  return parsed as T[];
+}
+
+function writeLocalRows<T>(userId: string, table: string, rows: T[]) {
+  localStorage.setItem(`digilock_local_vault_${userId}_${table}`, JSON.stringify(rows));
+}
+
 export function useVaultData() {
   const { user, isAuthenticated } = useAuth();
   const { encryptionKey, isUnlocked } = useEncryption();
@@ -197,12 +220,140 @@ export function useVaultData() {
   const [softwareLicenses, setSoftwareLicenses] = useState<DbSoftwareLicense[]>([]);
   const [vaults, setVaults] = useState<DbVault[]>([]);
 
+  const createLocalRecord = async <T extends LocalRecord>(
+    table: string,
+    data: Omit<T, keyof LocalRecord>,
+    sensitiveFields: readonly (keyof T)[]
+  ): Promise<T | null> => {
+    if (!user?.id || (sensitiveFields.length > 0 && !encryptionKey)) return null;
+    try {
+      const encrypted = encryptionKey
+        ? await encryptObject(data, encryptionKey, sensitiveFields as readonly (keyof typeof data)[])
+        : data;
+      const now = new Date().toISOString();
+      const record = {
+        ...encrypted,
+        id: crypto.randomUUID(),
+        user_id: user.id,
+        created_at: now,
+        updated_at: now,
+      } as T;
+      writeLocalRows(user.id, table, [...readLocalRows<T>(user.id, table), record]);
+      return encryptionKey ? await decryptObject(record, encryptionKey, sensitiveFields) : record;
+    } catch (error) {
+      console.error(`Failed to save local ${table} record:`, error);
+      toast.error(`Failed to save ${table.replace(/_/g, " ")} on this device`);
+      return null;
+    }
+  };
+
+  const updateLocalRecord = async <T extends LocalRecord>(
+    table: string,
+    id: string,
+    data: Partial<T>,
+    sensitiveFields: readonly (keyof T)[]
+  ): Promise<T | null> => {
+    if (!user?.id || (sensitiveFields.length > 0 && !encryptionKey)) return null;
+    try {
+      const encrypted = encryptionKey
+        ? await encryptObject<Partial<T>>(data, encryptionKey, sensitiveFields as readonly (keyof Partial<T>)[])
+        : data;
+      const rows = readLocalRows<T>(user.id, table);
+      const index = rows.findIndex((record) => record.id === id);
+      if (index < 0) {
+        toast.error(`Could not find this ${table.replace(/_/g, " ")} on this device`);
+        return null;
+      }
+
+      const updated = {
+        ...rows[index],
+        ...encrypted,
+        id: rows[index].id,
+        user_id: rows[index].user_id,
+        created_at: rows[index].created_at,
+        updated_at: new Date().toISOString(),
+      } as T;
+      rows[index] = updated;
+      writeLocalRows(user.id, table, rows);
+      return encryptionKey ? await decryptObject(updated, encryptionKey, sensitiveFields) : updated;
+    } catch (error) {
+      console.error(`Failed to update local ${table} record:`, error);
+      toast.error(`Failed to update ${table.replace(/_/g, " ")} on this device`);
+      return null;
+    }
+  };
+
+  const deleteLocalRecord = (table: string, id: string): boolean => {
+    if (!user?.id) return false;
+    try {
+      const rows = readLocalRows<LocalRecord>(user.id, table);
+      writeLocalRows(user.id, table, rows.filter((record) => record.id !== id));
+      return true;
+    } catch (error) {
+      console.error(`Failed to delete local ${table} record:`, error);
+      toast.error(`Failed to delete ${table.replace(/_/g, " ")} from this device`);
+      return false;
+    }
+  };
+
   // Fetch all data and decrypt
   const fetchAllData = useCallback(async () => {
-    if (!user?.id || !encryptionKey) return;
+    if (!user?.id) return;
+    if (!encryptionKey) {
+      if (user.isLocal) setIsLoading(false);
+      return;
+    }
     
     setIsLoading(true);
     try {
+      if (user.isLocal) {
+        const [
+          localPasswords,
+          localNotes,
+          localCards,
+          localAddresses,
+          localTotps,
+          localIDCards,
+          localSSHKeys,
+          localCryptoWallets,
+          localBankAccounts,
+          localLicenses,
+        ] = await Promise.all([
+          decryptArray(readLocalRows<DbPassword>(user.id, "passwords"), encryptionKey, SENSITIVE_FIELDS.passwords as readonly (keyof DbPassword)[]),
+          decryptArray(readLocalRows<DbNote>(user.id, "notes"), encryptionKey, SENSITIVE_FIELDS.notes as readonly (keyof DbNote)[]),
+          decryptArray(readLocalRows<DbCard>(user.id, "cards"), encryptionKey, SENSITIVE_FIELDS.cards as readonly (keyof DbCard)[]),
+          decryptArray(readLocalRows<DbAddress>(user.id, "addresses"), encryptionKey, SENSITIVE_FIELDS.addresses as readonly (keyof DbAddress)[]),
+          decryptArray(readLocalRows<DbTOTP>(user.id, "totp_authenticators"), encryptionKey, SENSITIVE_FIELDS.totp_authenticators as readonly (keyof DbTOTP)[]),
+          decryptArray(readLocalRows<DbIDCard>(user.id, "id_cards"), encryptionKey, SENSITIVE_FIELDS.id_cards as readonly (keyof DbIDCard)[]),
+          decryptArray(readLocalRows<DbSSHKey>(user.id, "ssh_keys"), encryptionKey, SENSITIVE_FIELDS.ssh_keys as readonly (keyof DbSSHKey)[]),
+          decryptArray(readLocalRows<DbCryptoWallet>(user.id, "crypto_wallets"), encryptionKey, SENSITIVE_FIELDS.crypto_wallets as readonly (keyof DbCryptoWallet)[]),
+          decryptArray(readLocalRows<DbBankAccount>(user.id, "bank_accounts"), encryptionKey, SENSITIVE_FIELDS.bank_accounts as readonly (keyof DbBankAccount)[]),
+          decryptArray(readLocalRows<DbSoftwareLicense>(user.id, "software_licenses"), encryptionKey, SENSITIVE_FIELDS.software_licenses as readonly (keyof DbSoftwareLicense)[]),
+        ]);
+        setPasswords(localPasswords);
+        setNotes(localNotes);
+        setCards(localCards);
+        setAddresses(localAddresses);
+        setTotps(localTotps);
+        setIdCards(localIDCards);
+        setSshKeys(localSSHKeys);
+        setCryptoWallets(localCryptoWallets);
+        setBankAccounts(localBankAccounts);
+        setSoftwareLicenses(localLicenses);
+        setVaults(readLocalRows<DbVault>(user.id, "vaults"));
+        return;
+      }
+
+      const connection = await checkDatabaseConnection();
+      if (!connection.connected) {
+        toast.error(
+          connection.error
+            ? `Database connection failed: ${connection.error}`
+            : "Database connection failed"
+        );
+        return;
+      }
+
       const [
         passwordsRes,
         notesRes,
@@ -215,7 +366,8 @@ export function useVaultData() {
         bankRes,
         licensesRes,
         vaultsRes,
-      ] = await Promise.all([
+      ] 
+      = await Promise.all([
         supabase.from("passwords").select("*").order("created_at", { ascending: false }),
         supabase.from("notes").select("*").order("created_at", { ascending: false }),
         supabase.from("cards").select("*").order("created_at", { ascending: false }),
@@ -231,43 +383,43 @@ export function useVaultData() {
 
       // Decrypt all sensitive data
       if (passwordsRes.data) {
-        const decrypted = await decryptArray(passwordsRes.data, encryptionKey, SENSITIVE_FIELDS.passwords as unknown as (keyof DbPassword)[]);
+        const decrypted = await decryptArray(passwordsRes.data as DbPassword[], encryptionKey, SENSITIVE_FIELDS.passwords as readonly (keyof DbPassword)[]);
         setPasswords(decrypted);
       }
       if (notesRes.data) {
-        const decrypted = await decryptArray(notesRes.data, encryptionKey, SENSITIVE_FIELDS.notes as unknown as (keyof DbNote)[]);
+        const decrypted = await decryptArray(notesRes.data as DbNote[], encryptionKey, SENSITIVE_FIELDS.notes as readonly (keyof DbNote)[]);
         setNotes(decrypted);
       }
       if (cardsRes.data) {
-        const decrypted = await decryptArray(cardsRes.data, encryptionKey, SENSITIVE_FIELDS.cards as unknown as (keyof DbCard)[]);
+        const decrypted = await decryptArray(cardsRes.data as DbCard[], encryptionKey, SENSITIVE_FIELDS.cards as readonly (keyof DbCard)[]);
         setCards(decrypted);
       }
       if (addressesRes.data) {
-        const decrypted = await decryptArray(addressesRes.data, encryptionKey, SENSITIVE_FIELDS.addresses as unknown as (keyof DbAddress)[]);
+        const decrypted = await decryptArray(addressesRes.data as DbAddress[], encryptionKey, SENSITIVE_FIELDS.addresses as readonly (keyof DbAddress)[]);
         setAddresses(decrypted);
       }
       if (totpsRes.data) {
-        const decrypted = await decryptArray(totpsRes.data, encryptionKey, SENSITIVE_FIELDS.totp_authenticators as unknown as (keyof DbTOTP)[]);
+        const decrypted = await decryptArray(totpsRes.data as DbTOTP[], encryptionKey, SENSITIVE_FIELDS.totp_authenticators as readonly (keyof DbTOTP)[]);
         setTotps(decrypted);
       }
       if (idCardsRes.data) {
-        const decrypted = await decryptArray(idCardsRes.data, encryptionKey, SENSITIVE_FIELDS.id_cards as unknown as (keyof DbIDCard)[]);
+        const decrypted = await decryptArray(idCardsRes.data as DbIDCard[], encryptionKey, SENSITIVE_FIELDS.id_cards as readonly (keyof DbIDCard)[]);
         setIdCards(decrypted);
       }
       if (sshKeysRes.data) {
-        const decrypted = await decryptArray(sshKeysRes.data, encryptionKey, SENSITIVE_FIELDS.ssh_keys as unknown as (keyof DbSSHKey)[]);
+        const decrypted = await decryptArray(sshKeysRes.data as DbSSHKey[], encryptionKey, SENSITIVE_FIELDS.ssh_keys as readonly (keyof DbSSHKey)[]);
         setSshKeys(decrypted);
       }
       if (cryptoRes.data) {
-        const decrypted = await decryptArray(cryptoRes.data, encryptionKey, SENSITIVE_FIELDS.crypto_wallets as unknown as (keyof DbCryptoWallet)[]);
+        const decrypted = await decryptArray(cryptoRes.data as DbCryptoWallet[], encryptionKey, SENSITIVE_FIELDS.crypto_wallets as readonly (keyof DbCryptoWallet)[]);
         setCryptoWallets(decrypted);
       }
       if (bankRes.data) {
-        const decrypted = await decryptArray(bankRes.data, encryptionKey, SENSITIVE_FIELDS.bank_accounts as unknown as (keyof DbBankAccount)[]);
+        const decrypted = await decryptArray(bankRes.data as DbBankAccount[], encryptionKey, SENSITIVE_FIELDS.bank_accounts as readonly (keyof DbBankAccount)[]);
         setBankAccounts(decrypted);
       }
       if (licensesRes.data) {
-        const decrypted = await decryptArray(licensesRes.data, encryptionKey, SENSITIVE_FIELDS.software_licenses as unknown as (keyof DbSoftwareLicense)[]);
+        const decrypted = await decryptArray(licensesRes.data as DbSoftwareLicense[], encryptionKey, SENSITIVE_FIELDS.software_licenses as readonly (keyof DbSoftwareLicense)[]);
         setSoftwareLicenses(decrypted);
       }
       if (vaultsRes.data) setVaults(vaultsRes.data); // Vaults don't have sensitive data
@@ -277,17 +429,28 @@ export function useVaultData() {
     } finally {
       setIsLoading(false);
     }
-  }, [user?.id, encryptionKey]);
+  }, [user?.id, user?.isLocal, encryptionKey]);
 
   useEffect(() => {
     if (isAuthenticated && user?.id && isUnlocked) {
       fetchAllData();
+    } else if (isAuthenticated && user?.isLocal) {
+      setIsLoading(false);
     }
-  }, [isAuthenticated, user?.id, isUnlocked, fetchAllData]);
+  }, [isAuthenticated, user?.id, user?.isLocal, isUnlocked, fetchAllData]);
 
   // CRUD operations for passwords (with encryption)
-  const addPassword = async (data: Omit<DbPassword, "id" | "user_id" | "created_at" | "updated_at">) => {
-    if (!user?.id || !encryptionKey) return;
+  const addPassword = async (
+    data: Omit<DbPassword, "id" | "user_id" | "created_at" | "updated_at">,
+    options: { silent?: boolean } = {}
+  ): Promise<boolean> => {
+    if (!user?.id || !encryptionKey) return false;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbPassword>("passwords", data, SENSITIVE_FIELDS.passwords as readonly (keyof DbPassword)[]);
+      if (newItem) setPasswords(prev => [newItem, ...prev]);
+      return !!newItem;
+    }
     
     // Encrypt sensitive fields before saving
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.passwords as unknown as (keyof typeof data)[]);
@@ -298,18 +461,25 @@ export function useVaultData() {
       .select()
       .single();
     if (error) {
-      toast.error("Failed to add password");
-      return;
+      if (!options.silent) toast.error("Failed to add password");
+      return false;
     }
     
     // Decrypt for local state
     const decrypted = await decryptObject(newItem, encryptionKey, SENSITIVE_FIELDS.passwords as unknown as (keyof DbPassword)[]);
     setPasswords(prev => [decrypted, ...prev]);
-    toast.success("Password added securely");
+    if (!options.silent) toast.success("Password added securely");
+    return true;
   };
 
   const updatePassword = async (id: string, data: Partial<DbPassword>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbPassword>("passwords", id, data, SENSITIVE_FIELDS.passwords as readonly (keyof DbPassword)[]);
+      if (updated) setPasswords(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     // Encrypt sensitive fields
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.passwords as unknown as (keyof typeof data)[]);
@@ -324,6 +494,11 @@ export function useVaultData() {
   };
 
   const deletePassword = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("passwords", id)) setPasswords(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("passwords").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete password");
@@ -336,6 +511,12 @@ export function useVaultData() {
   // CRUD operations for notes (with encryption)
   const addNote = async (data: Omit<DbNote, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbNote>("notes", data, SENSITIVE_FIELDS.notes as readonly (keyof DbNote)[]);
+      if (newItem) setNotes(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.notes as unknown as (keyof typeof data)[]);
     
@@ -356,6 +537,12 @@ export function useVaultData() {
 
   const updateNote = async (id: string, data: Partial<DbNote>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbNote>("notes", id, data, SENSITIVE_FIELDS.notes as readonly (keyof DbNote)[]);
+      if (updated) setNotes(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.notes as unknown as (keyof typeof data)[]);
     
@@ -369,6 +556,11 @@ export function useVaultData() {
   };
 
   const deleteNote = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("notes", id)) setNotes(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("notes").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete note");
@@ -381,6 +573,12 @@ export function useVaultData() {
   // CRUD operations for cards (with encryption)
   const addCard = async (data: Omit<DbCard, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbCard>("cards", data, SENSITIVE_FIELDS.cards as readonly (keyof DbCard)[]);
+      if (newItem) setCards(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.cards as unknown as (keyof typeof data)[]);
     
@@ -401,6 +599,12 @@ export function useVaultData() {
 
   const updateCard = async (id: string, data: Partial<DbCard>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbCard>("cards", id, data, SENSITIVE_FIELDS.cards as readonly (keyof DbCard)[]);
+      if (updated) setCards(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.cards as unknown as (keyof typeof data)[]);
     
@@ -414,6 +618,11 @@ export function useVaultData() {
   };
 
   const deleteCard = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("cards", id)) setCards(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("cards").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete card");
@@ -426,6 +635,12 @@ export function useVaultData() {
   // CRUD operations for addresses (with encryption)
   const addAddress = async (data: Omit<DbAddress, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbAddress>("addresses", data, SENSITIVE_FIELDS.addresses as readonly (keyof DbAddress)[]);
+      if (newItem) setAddresses(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.addresses as unknown as (keyof typeof data)[]);
     
@@ -446,6 +661,12 @@ export function useVaultData() {
 
   const updateAddress = async (id: string, data: Partial<DbAddress>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbAddress>("addresses", id, data, SENSITIVE_FIELDS.addresses as readonly (keyof DbAddress)[]);
+      if (updated) setAddresses(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.addresses as unknown as (keyof typeof data)[]);
     
@@ -459,6 +680,11 @@ export function useVaultData() {
   };
 
   const deleteAddress = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("addresses", id)) setAddresses(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("addresses").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete address");
@@ -471,6 +697,12 @@ export function useVaultData() {
   // CRUD operations for TOTPs (with encryption)
   const addTOTP = async (data: Omit<DbTOTP, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbTOTP>("totp_authenticators", data, SENSITIVE_FIELDS.totp_authenticators as readonly (keyof DbTOTP)[]);
+      if (newItem) setTotps(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.totp_authenticators as unknown as (keyof typeof data)[]);
     
@@ -491,6 +723,12 @@ export function useVaultData() {
 
   const updateTOTP = async (id: string, data: Partial<DbTOTP>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbTOTP>("totp_authenticators", id, data, SENSITIVE_FIELDS.totp_authenticators as readonly (keyof DbTOTP)[]);
+      if (updated) setTotps(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.totp_authenticators as unknown as (keyof typeof data)[]);
     
@@ -504,6 +742,11 @@ export function useVaultData() {
   };
 
   const deleteTOTP = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("totp_authenticators", id)) setTotps(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("totp_authenticators").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete authenticator");
@@ -516,6 +759,12 @@ export function useVaultData() {
   // CRUD operations for ID cards (with encryption)
   const addIDCard = async (data: Omit<DbIDCard, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbIDCard>("id_cards", data, SENSITIVE_FIELDS.id_cards as readonly (keyof DbIDCard)[]);
+      if (newItem) setIdCards(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.id_cards as unknown as (keyof typeof data)[]);
     
@@ -536,6 +785,12 @@ export function useVaultData() {
 
   const updateIDCard = async (id: string, data: Partial<DbIDCard>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbIDCard>("id_cards", id, data, SENSITIVE_FIELDS.id_cards as readonly (keyof DbIDCard)[]);
+      if (updated) setIdCards(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.id_cards as unknown as (keyof typeof data)[]);
     
@@ -549,6 +804,11 @@ export function useVaultData() {
   };
 
   const deleteIDCard = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("id_cards", id)) setIdCards(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("id_cards").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete ID card");
@@ -561,6 +821,12 @@ export function useVaultData() {
   // CRUD operations for SSH keys (with encryption)
   const addSSHKey = async (data: Omit<DbSSHKey, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbSSHKey>("ssh_keys", data, SENSITIVE_FIELDS.ssh_keys as readonly (keyof DbSSHKey)[]);
+      if (newItem) setSshKeys(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.ssh_keys as unknown as (keyof typeof data)[]);
     
@@ -581,6 +847,12 @@ export function useVaultData() {
 
   const updateSSHKey = async (id: string, data: Partial<DbSSHKey>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbSSHKey>("ssh_keys", id, data, SENSITIVE_FIELDS.ssh_keys as readonly (keyof DbSSHKey)[]);
+      if (updated) setSshKeys(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.ssh_keys as unknown as (keyof typeof data)[]);
     
@@ -594,6 +866,11 @@ export function useVaultData() {
   };
 
   const deleteSSHKey = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("ssh_keys", id)) setSshKeys(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("ssh_keys").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete SSH key");
@@ -606,6 +883,12 @@ export function useVaultData() {
   // CRUD operations for crypto wallets (with encryption)
   const addCryptoWallet = async (data: Omit<DbCryptoWallet, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbCryptoWallet>("crypto_wallets", data, SENSITIVE_FIELDS.crypto_wallets as readonly (keyof DbCryptoWallet)[]);
+      if (newItem) setCryptoWallets(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.crypto_wallets as unknown as (keyof typeof data)[]);
     
@@ -626,6 +909,12 @@ export function useVaultData() {
 
   const updateCryptoWallet = async (id: string, data: Partial<DbCryptoWallet>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbCryptoWallet>("crypto_wallets", id, data, SENSITIVE_FIELDS.crypto_wallets as readonly (keyof DbCryptoWallet)[]);
+      if (updated) setCryptoWallets(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.crypto_wallets as unknown as (keyof typeof data)[]);
     
@@ -639,6 +928,11 @@ export function useVaultData() {
   };
 
   const deleteCryptoWallet = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("crypto_wallets", id)) setCryptoWallets(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("crypto_wallets").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete crypto wallet");
@@ -651,6 +945,12 @@ export function useVaultData() {
   // CRUD operations for bank accounts (with encryption)
   const addBankAccount = async (data: Omit<DbBankAccount, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbBankAccount>("bank_accounts", data, SENSITIVE_FIELDS.bank_accounts as readonly (keyof DbBankAccount)[]);
+      if (newItem) setBankAccounts(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.bank_accounts as unknown as (keyof typeof data)[]);
     
@@ -671,6 +971,12 @@ export function useVaultData() {
 
   const updateBankAccount = async (id: string, data: Partial<DbBankAccount>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbBankAccount>("bank_accounts", id, data, SENSITIVE_FIELDS.bank_accounts as readonly (keyof DbBankAccount)[]);
+      if (updated) setBankAccounts(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.bank_accounts as unknown as (keyof typeof data)[]);
     
@@ -684,6 +990,11 @@ export function useVaultData() {
   };
 
   const deleteBankAccount = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("bank_accounts", id)) setBankAccounts(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("bank_accounts").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete bank account");
@@ -696,6 +1007,12 @@ export function useVaultData() {
   // CRUD operations for software licenses (with encryption)
   const addSoftwareLicense = async (data: Omit<DbSoftwareLicense, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id || !encryptionKey) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbSoftwareLicense>("software_licenses", data, SENSITIVE_FIELDS.software_licenses as readonly (keyof DbSoftwareLicense)[]);
+      if (newItem) setSoftwareLicenses(prev => [newItem, ...prev]);
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.software_licenses as unknown as (keyof typeof data)[]);
     
@@ -716,6 +1033,12 @@ export function useVaultData() {
 
   const updateSoftwareLicense = async (id: string, data: Partial<DbSoftwareLicense>) => {
     if (!encryptionKey) return;
+
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbSoftwareLicense>("software_licenses", id, data, SENSITIVE_FIELDS.software_licenses as readonly (keyof DbSoftwareLicense)[]);
+      if (updated) setSoftwareLicenses(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
     
     const encrypted = await encryptObject(data, encryptionKey, SENSITIVE_FIELDS.software_licenses as unknown as (keyof typeof data)[]);
     
@@ -729,6 +1052,11 @@ export function useVaultData() {
   };
 
   const deleteSoftwareLicense = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("software_licenses", id)) setSoftwareLicenses(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("software_licenses").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete software license");
@@ -741,6 +1069,13 @@ export function useVaultData() {
   // CRUD operations for vaults (no encryption needed - just metadata)
   const addVault = async (data: Omit<DbVault, "id" | "user_id" | "created_at" | "updated_at">) => {
     if (!user?.id) return;
+
+    if (user.isLocal) {
+      const newItem = await createLocalRecord<DbVault>("vaults", data, []);
+      if (newItem) setVaults(prev => [newItem, ...prev]);
+      return newItem;
+    }
+
     const { data: newItem, error } = await supabase
       .from("vaults")
       .insert({ ...data, user_id: user.id })
@@ -756,6 +1091,12 @@ export function useVaultData() {
   };
 
   const updateVault = async (id: string, data: Partial<DbVault>) => {
+    if (user?.isLocal) {
+      const updated = await updateLocalRecord<DbVault>("vaults", id, data, []);
+      if (updated) setVaults(prev => prev.map(item => item.id === id ? updated : item));
+      return;
+    }
+
     const { error } = await supabase.from("vaults").update(data).eq("id", id);
     if (error) {
       toast.error("Failed to update vault");
@@ -766,6 +1107,11 @@ export function useVaultData() {
   };
 
   const deleteVault = async (id: string) => {
+    if (user?.isLocal) {
+      if (deleteLocalRecord("vaults", id)) setVaults(prev => prev.filter(item => item.id !== id));
+      return;
+    }
+
     const { error } = await supabase.from("vaults").delete().eq("id", id);
     if (error) {
       toast.error("Failed to delete vault");

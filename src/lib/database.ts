@@ -1,16 +1,14 @@
-/**
- * Database Provider Adapter
- * 
- * This module abstracts database operations to support both Supabase and Neon.
- * It allows switching between providers using the VITE_DATABASE_PROVIDER environment variable.
- */
-
 import { supabase } from '@/integrations/supabase/client';
-import { neonDatabase } from '@/integrations/neon/client';
 
-export type DatabaseProvider = 'supabase' | 'neon';
+export type DatabaseProvider = 'supabase';
 
 const DATABASE_PROVIDER = (import.meta.env.VITE_DATABASE_PROVIDER as DatabaseProvider) || 'supabase';
+
+export type DatabaseConnectionStatus = {
+  connected: boolean;
+  provider: DatabaseProvider;
+  error?: string;
+};
 
 /**
  * Unified database interface
@@ -25,35 +23,44 @@ export class DatabaseAdapter {
   }
 
   /**
-   * Get the appropriate database client
+   * Get the current database client.
    */
   getClient() {
-    if (this.provider === 'neon') {
-      return neonDatabase;
-    }
     return supabase;
   }
 
   /**
-   * Get current provider
+   * Get the current provider name.
    */
   getProvider(): DatabaseProvider {
     return this.provider;
   }
 
   /**
-   * Switch provider at runtime
+   * Check whether the database is reachable.
    */
-  setProvider(provider: DatabaseProvider) {
-    this.provider = provider;
-    console.log(`[Database] Switched to provider: ${provider}`);
-  }
+  async checkConnection(): Promise<DatabaseConnectionStatus> {
+    try {
+      const { error } = await supabase.from('vaults').select('id').limit(1);
+      if (error) {
+        return {
+          connected: false,
+          provider: this.provider,
+          error: error.message,
+        };
+      }
 
-  /**
-   * Check if using Neon
-   */
-  isNeon(): boolean {
-    return this.provider === 'neon';
+      return {
+        connected: true,
+        provider: this.provider,
+      };
+    } catch (error) {
+      return {
+        connected: false,
+        provider: this.provider,
+        error: error instanceof Error ? error.message : 'Unknown database connection error',
+      };
+    }
   }
 
   /**
@@ -78,4 +85,11 @@ export function getDatabase() {
  */
 export function getDatabaseProvider(): DatabaseProvider {
   return databaseAdapter.getProvider();
+}
+
+/**
+ * Check whether the database is reachable.
+ */
+export function checkDatabaseConnection() {
+  return databaseAdapter.checkConnection();
 }

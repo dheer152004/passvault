@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Shield, Eye, EyeOff, ArrowRight } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
+import { useEncryption } from "@/hooks/useEncryption";
 import { toast } from "sonner";
 
 export default function Login() {
@@ -10,29 +11,38 @@ export default function Login() {
   const [identifier, setIdentifier] = useState(""); // Can be email or username
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const { login, isAuthenticated } = useAuth();
+  const { login, isAuthenticated, user } = useAuth();
+  const { initializeEncryption, isUnlocked } = useEncryption();
   const navigate = useNavigate();
 
-  // Redirect if already authenticated
-  if (isAuthenticated) {
-    navigate("/dashboard");
-    return null;
-  }
+  useEffect(() => {
+    if (isAuthenticated && (!user?.isLocal || isUnlocked)) {
+      navigate("/dashboard", { replace: true });
+    }
+  }, [isAuthenticated, user?.isLocal, isUnlocked, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
 
-    const result = await login(identifier, password);
+    try {
+      const result = await login(identifier, password);
 
-    if (result.success) {
-      toast.success("Welcome back!");
-      navigate("/dashboard");
-    } else {
-      toast.error(result.error || "Login failed");
+      if (result.success) {
+        if (result.offline && result.salt) {
+          await initializeEncryption(password, result.salt);
+        }
+        toast.success(result.offline ? "Signed in locally. Your account is stored on this browser." : "Welcome back!");
+        navigate("/dashboard", { replace: true });
+      } else {
+        toast.error(result.error || "Login failed");
+      }
+    } catch (error) {
+      console.error("Login failed:", error);
+      toast.error("Could not initialize your vault. Please try again.");
+    } finally {
+      setIsLoading(false);
     }
-
-    setIsLoading(false);
   };
 
   return (

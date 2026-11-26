@@ -2,21 +2,40 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'http://127.0.0.1:54321';
 const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+
+function getJwtProjectRef(token: string): string | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+
+    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+    const decoded = atob(padded);
+    const parsed = JSON.parse(decoded) as { ref?: string };
+    return parsed.ref ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const SUPABASE_KEY = SUPABASE_PUBLISHABLE_KEY || SUPABASE_ANON_KEY || 'offline-mode-anon-key';
 
 // Import the supabase client like this:
 // import { supabase } from "@/integrations/supabase/client";
 
-if (!SUPABASE_URL) {
-  throw new Error('Missing VITE_SUPABASE_URL')
+const urlProjectRef = SUPABASE_URL.match(/^https:\/\/([^.]+)\.supabase\.co$/)?.[1] || null;
+const keyProjectRef = getJwtProjectRef(SUPABASE_KEY);
+
+if (urlProjectRef && keyProjectRef && urlProjectRef !== keyProjectRef) {
+  console.warn(
+    `Supabase project mismatch: URL ref "${urlProjectRef}" does not match API key ref "${keyProjectRef}". Remote authentication may be unavailable; local accounts can still be used.`
+  );
 }
 
-if (!SUPABASE_PUBLISHABLE_KEY) {
-  throw new Error('Missing VITE_SUPABASE_PUBLISHABLE_KEY')
-}
-
-export const supabase = createClient<Database>(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+export const supabase = createClient<Database>(SUPABASE_URL, SUPABASE_KEY, {
   auth: {
     storage: localStorage,
     persistSession: true,

@@ -10,8 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { useAuth } from "@/hooks/useAuth";
 import { useEncryption } from "@/hooks/useEncryption";
-import { supabase } from "@/integrations/supabase/client";
-import { encrypt } from "@/lib/crypto";
+import type { DbPassword } from "@/hooks/useVaultData";
 import { toast } from "sonner";
 
 const BANNER_DISMISSED_KEY = "digilock_import_banner_dismissed";
@@ -24,7 +23,14 @@ interface BrowserPassword {
   notes?: string;
 }
 
-export function BrowserImportBanner() {
+interface BrowserImportBannerProps {
+  addPassword: (
+    data: Omit<DbPassword, "id" | "user_id" | "created_at" | "updated_at">,
+    options?: { silent?: boolean }
+  ) => Promise<boolean>;
+}
+
+export function BrowserImportBanner({ addPassword }: BrowserImportBannerProps) {
   const [isDismissed, setIsDismissed] = useState(() => 
     localStorage.getItem(BANNER_DISMISSED_KEY) === "true"
   );
@@ -128,27 +134,24 @@ export function BrowserImportBanner() {
 
       for (const pwd of passwords) {
         try {
-          const encryptedPassword = await encrypt(pwd.password, encryptionKey);
-          const encryptedUsername = pwd.username ? await encrypt(pwd.username, encryptionKey) : null;
-          const encryptedNotes = pwd.notes ? await encrypt(pwd.notes, encryptionKey) : null;
-          const encryptedUrl = pwd.url ? await encrypt(pwd.url, encryptionKey) : null;
-
-          const { error } = await supabase.from("passwords").insert({
-            user_id: user.id,
+          const added = await addPassword({
             name: pwd.name,
-            url: encryptedUrl,
-            username: encryptedUsername,
-            password: encryptedPassword,
-            notes: encryptedNotes,
+            url: pwd.url || null,
+            username: pwd.username || null,
+            password: pwd.password,
+            notes: pwd.notes || null,
             category: "imported",
-          });
+            is_favorite: false,
+            vault_id: null,
+          }, { silent: true });
 
-          if (error) {
+          if (!added) {
             failed++;
           } else {
             success++;
           }
-        } catch {
+        } catch (error) {
+          console.error("Failed to import a password:", error);
           failed++;
         }
       }
